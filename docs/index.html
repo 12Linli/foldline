@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foldline — Does this time exist? / 这个时间存在吗？</title>
+<meta name="description" content="Check whether a local time exists, occurs twice, or converts cleanly across time zones. 检查某个本地时间是否存在、是否重复，并换算多时区。">
+<style>
+  :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#17202a;--muted:#5d6d7e;--line:#d8dee6;--accent:#175cd3;--ok:#067647;--okbg:#ecfdf3;--warn:#b54708;--warnbg:#fffaeb;--bad:#b42318;--badbg:#fef3f2}
+  @media(prefers-color-scheme:dark){:root{--bg:#101418;--card:#171d24;--text:#edf2f7;--muted:#a7b4c2;--line:#2b3643;--accent:#84adff;--ok:#6ce9a6;--okbg:#0b2e1f;--warn:#fec84b;--warnbg:#3a2a08;--bad:#fda29b;--badbg:#3d1712}}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  main{max-width:860px;margin:0 auto;padding:24px 16px 48px}
+  header{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+  h1{font-size:clamp(28px,6vw,44px);line-height:1.1;margin:8px 0} .sub{color:var(--muted);max-width:42em}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin:16px 0;box-shadow:0 1px 3px rgb(0 0 0/.06)}
+  label{font-weight:650;display:block;margin:0 0 6px} input,select,button{font:inherit}
+  input,select{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--text)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media(max-width:640px){.grid{grid-template-columns:1fr}header{flex-direction:column}}
+  button{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:999px;padding:9px 14px;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700;width:100%;padding:13px;margin-top:16px}
+  @media(prefers-color-scheme:dark){button.primary{color:#0b1220}}
+  .examples{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.examples span{color:var(--muted);align-self:center}
+  .zones{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+  .zones label{font-weight:500;display:flex;gap:8px;align-items:center;margin:0}.zones input{width:auto}
+  .verdict{border-radius:14px;padding:16px;border:1px solid var(--line)} .verdict h2{margin:0 0 6px;font-size:24px}
+  .normal{background:var(--okbg)} .normal h2{color:var(--ok)} .fold{background:var(--warnbg)} .fold h2{color:var(--warn)} .gap{background:var(--badbg)} .gap h2{color:var(--bad)}
+  table{width:100%;border-collapse:collapse;margin-top:10px} th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top} th{color:var(--muted);font-size:14px}
+  .muted{color:var(--muted)} .mono{font-variant-numeric:tabular-nums;white-space:nowrap} a{color:var(--accent)}
+  .hidden{display:none} footer{color:var(--muted);font-size:14px;margin-top:24px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Foldline</h1>
+      <p class="sub" data-i18n="tagline"></p>
+    </div>
+    <button id="langBtn" type="button">EN / 中文</button>
+  </header>
+
+  <section class="card" aria-label="checker">
+    <div class="grid">
+      <div>
+        <label for="zone" data-i18n="zone"></label>
+        <select id="zone"></select>
+      </div>
+      <div>
+        <label for="when" data-i18n="when"></label>
+        <input id="when" type="datetime-local" step="60">
+      </div>
+    </div>
+    <div class="examples">
+      <span data-i18n="try"></span>
+      <button type="button" data-example="gap"></button>
+      <button type="button" data-example="fold"></button>
+      <button type="button" data-example="normal"></button>
+    </div>
+    <button class="primary" id="check" type="button" data-i18n="check"></button>
+  </section>
+
+  <section class="card">
+    <label data-i18n="convertTo"></label>
+    <div class="zones" id="zones"></div>
+  </section>
+
+  <section id="result" aria-live="polite"></section>
+
+  <footer>
+    <p data-i18n="how"></p>
+    <p><a href="https://github.com/12Linli/foldline">github.com/12Linli/foldline</a> · <span data-i18n="privacy"></span></p>
+  </footer>
+</main>
+
+<script id="foldline-core">
+"use strict";
+/* Foldline web core: pure Intl-based logic, no dependencies.
+   Detection mirrors the Python library: a wall-clock reading is real
+   only if some UTC instant formats back to exactly that reading. */
+const FoldlineWeb = (() => {
+  const HOUR = 3600e3, DAY = 24 * HOUR;
+  const formatters = new Map();
+
+  function formatter(zone) {
+    if (!formatters.has(zone)) {
+      formatters.set(zone, new Intl.DateTimeFormat("en-US", {
+        timeZone: zone, hourCycle: "h23",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+        timeZoneName: "shortOffset"
+      }));
+    }
+    return formatters.get(zone);
+  }
+
+  // Wall-clock parts of an instant in `zone`, as numbers.
+  function partsAt(instantMs, zone) {
+    const out = {};
+    for (const p of formatter(zone).formatToParts(new Date(instantMs))) {
+      if (p.type !== "literal") out[p.type] = p.value;
+    }
+    return {
+      year: +out.year, month: +out.month, day: +out.day,
+      hour: +out.hour % 24, minute: +out.minute, second: +out.second,
+      offsetName: out.timeZoneName || ""
+    };
+  }
+
+  function wallAsUtcMs(w) {
+    return Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second || 0);
+  }
+
+  // Offset (wall - UTC) in ms at an instant, derived from Intl parts.
+  function offsetAt(instantMs, zone) {
+    const p = partsAt(instantMs, zone);
+    // Truncate to seconds: Intl parts have second precision.
+    const base = Math.floor(instantMs / 1000) * 1000;
+    return wallAsUtcMs(p) - base;
+  }
+
+  function sameWall(a, b) {
+    return a.year === b.year && a.month === b.month && a.day === b.day &&
+           a.hour === b.hour && a.minute === b.minute &&
+           (a.second || 0) === (b.second || 0);
+  }
+
+  function fmtOffset(ms) {
+    const totalMin = Math.round(ms / 60000);
+    const sign = totalMin < 0 ? "-" : "+";
+    const abs = Math.abs(totalMin);
+    return sign + String(Math.floor(abs / 60)).padStart(2, "0") + ":" +
+           String(abs % 60).padStart(2, "0");
+  }
+
+  function fmtWall(w) {
+    const p = (n, l = 2) => String(n).padStart(l, "0");
+    return `${p(w.year, 4)}-${p(w.month)}-${p(w.day)} ${p(w.hour)}:${p(w.minute)}:${p(w.second || 0)}`;
+  }
+
+  function describe(instantMs, zone) {
+    const p = partsAt(instantMs, zone);
+    return {
+      instantMs, zone, wall: fmtWall(p),
+      offset: fmtOffset(offsetAt(instantMs, zone)),
+      offsetMs: offsetAt(instantMs, zone),
+      utc: fmtWall(partsAt(instantMs, "UTC")) + " UTC"
+    };
+  }
+
+  // Classify a wall reading {year,month,day,hour,minute,second?} in zone.
+  // Returns {kind: "normal"|"fold"|"gap", candidates: [describe...],
+  //          gap?: {transitionMs, offsetBefore, offsetAfter,
+  //                 skippedFrom, skippedTo, shifted}}
+  function classify(wall, zone) {
+    const target = wallAsUtcMs(wall);
+    const offsets = new Set();
+    for (let d = -2 * DAY; d <= 2 * DAY; d += 6 * HOUR) {
+      offsets.add(offsetAt(target + d, zone));
+    }
+    const found = new Map();
+    for (const off of offsets) {
+      const instant = target - off;
+      if (sameWall(partsAt(instant, zone), wall)) found.set(instant, instant);
+    }
+    const candidates = [...found.keys()].sort((a, b) => a - b)
+      .map(ms => describe(ms, zone));
+    if (candidates.length === 1) return { kind: "normal", candidates };
+    if (candidates.length >= 2) return { kind: "fold", candidates: candidates.slice(0, 2) };
+
+    // Gap: find the offset transition whose skipped wall range holds
+    // the input, by scanning then bisecting to one second.
+    let prevMs = target - 2 * DAY, prevOff = offsetAt(prevMs, zone);
+    for (let ms = prevMs + HOUR; ms <= target + 2 * DAY; ms += HOUR) {
+      const off = offsetAt(ms, zone);
+      if (off !== prevOff) {
+        let lo = prevMs, hi = ms;
+        while (hi - lo > 1000) {
+          const mid = lo + Math.floor((hi - lo) / 2000) * 1000;
+          if (offsetAt(mid, zone) === prevOff) lo = mid; else hi = mid;
+        }
+        const before = offsetAt(hi - 1000, zone), after = offsetAt(hi, zone);
+        if (after > before) { // clocks jump forward: a skipped range
+          const skippedFrom = hi + before, skippedTo = hi + after;
+          if (target >= skippedFrom && target < skippedTo) {
+            const shiftedMs = target + (after - before) - after;
+            return { kind: "gap", candidates: [], gap: {
+              transitionMs: hi,
+              offsetBefore: fmtOffset(before), offsetAfter: fmtOffset(after),
+              skippedFrom: fmtWall(partsAt(skippedFrom, "UTC")),
+              skippedTo: fmtWall(partsAt(skippedTo, "UTC")),
+              shifted: describe(shiftedMs, zone)
+            }};
+          }
+        }
+      }
+      prevMs = ms; prevOff = off;
+    }
+    return { kind: "gap", candidates: [], gap: null };
+  }
+
+  // Next offset transition strictly after instantMs (scan + bisect),
+  // or null if none within ~2 years.
+  function nextTransition(instantMs, zone) {
+    const base = offsetAt(instantMs, zone);
+    let lo = instantMs;
+    for (let hi = instantMs + 6 * HOUR; hi <= instantMs + 731 * DAY; hi += 6 * HOUR) {
+      if (offsetAt(hi, zone) !== base) {
+        let a = lo, b = hi;
+        while (b - a > 1000) {
+          const mid = a + Math.floor((b - a) / 2000) * 1000;
+          if (offsetAt(mid, zone) === base) a = mid; else b = mid;
+        }
+        const before = offsetAt(b - 1000, zone), after = offsetAt(b, zone);
+        return {
+          transitionMs: b,
+          offsetBefore: fmtOffset(before), offsetAfter: fmtOffset(after),
+          kind: after > before ? "gap" : "fold",
+          localBefore: describe(b - 1000, zone),
+          localAfter: describe(b, zone),
+          utc: fmtWall(partsAt(b, "UTC")) + " UTC"
+        };
+      }
+      lo = hi;
+    }
+    return null;
+  }
+
+  function parseLocalInput(value) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value || "");
+    if (!m) return null;
+    const wall = { year: +m[1], month: +m[2], day: +m[3],
+                   hour: +m[4], minute: +m[5], second: +(m[6] || 0) };
+    // Reject impossible calendar dates (Feb 30 rolls over in Date.UTC).
+    const back = new Date(wallAsUtcMs(wall));
+    if (back.getUTCFullYear() !== wall.year || back.getUTCMonth() + 1 !== wall.month ||
+        back.getUTCDate() !== wall.day || wall.hour > 23 || wall.minute > 59 || wall.second > 59) {
+      return null;
+    }
+    return wall;
+  }
+
+  return { classify, nextTransition, describe, parseLocalInput, fmtWall, fmtOffset };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = FoldlineWeb;
+</script>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const POPULAR = [
+  ["Asia/Shanghai", "上海 Shanghai"], ["Asia/Tokyo", "东京 Tokyo"],
+  ["Asia/Singapore", "新加坡 Singapore"], ["Asia/Dubai", "迪拜 Dubai"],
+  ["Europe/London", "伦敦 London"], ["Europe/Paris", "巴黎 Paris"],
+  ["America/New_York", "纽约 New York"], ["America/Chicago", "芝加哥 Chicago"],
+  ["America/Los_Angeles", "洛杉矶 Los Angeles"], ["Australia/Sydney", "悉尼 Sydney"],
+  ["Pacific/Auckland", "奥克兰 Auckland"], ["UTC", "UTC"]
+];
+const STR = {
+  zh: {
+    tagline: "选一个城市和时间，立刻知道：这个时间存在吗？会不会出现两次？换算到其他城市是几点？夏令时下一次什么时候变？不猜，只查。",
+    zone: "城市 / 时区", when: "日期和时间（该城市的本地时间）", try: "试试：",
+    gapEx: "不存在的时间（纽约）", foldEx: "出现两次（纽约）", normalEx: "普通时间（上海）",
+    check: "检查这个时间", convertTo: "换算到这些城市",
+    how: "原理：用浏览器内置的 IANA 时区数据（Intl API）把本地时间往返换算验证——能对上的才是真实存在的时刻。夏令时跳变时不存在的时间会被明确指出，重复出现的时间会给出两个候选，绝不替你猜。",
+    privacy: "纯静态页面，计算全在你的浏览器里，不收集任何数据。",
+    normal: "✅ 这个时间存在", fold: "⚠️ 这个时间出现两次", gap: "❌ 这个时间不存在",
+    normalBody: (w, z, c) => `${w} 在 ${z} 是真实存在的时刻（UTC${c.offset}），对应 ${c.utc}。`,
+    foldBody: (w, z) => `${w} 在 ${z} 出现两次（夏令时结束、时钟拨回）。约人或定闹钟时要说清是哪一次：`,
+    earlier: "第一次（夏令时）", later: "第二次（标准时）",
+    gapBody: (w, z, g) => g
+      ? `${w} 在 ${z} 不存在：时钟从 UTC${g.offsetBefore} 直接跳到 UTC${g.offsetAfter}，${g.skippedFrom} 到 ${g.skippedTo} 这一段被跳过了。往后顺延同样时长是 ${g.shifted.wall}（UTC${g.shifted.offset}）。`
+      : `${w} 在 ${z} 不存在（时钟跳变跳过了这一段）。`,
+    conversions: "换算结果", city: "城市", local: "当地时间", offset: "偏移",
+    candidate: n => `候选 ${n}`,
+    nextChange: "夏令时 / 时钟下一次变化",
+    nextBody: (z, t, days) => `${z} 下一次时钟变化：${t.localBefore.wall}（UTC${t.offsetBefore}）→ ${t.localAfter.wall}（UTC${t.offsetAfter}），即 ${t.utc}${days !== null ? `，距今约 ${days} 天` : ""}。${t.kind === "gap" ? "时钟往前跳，会有一段时间不存在。" : "时钟往回拨，会有一段时间出现两次。"}`,
+    noChange: z => `${z} 未来两年内没有时钟变化（无夏令时调整）。`,
+    invalid: "请先选城市并填一个有效的日期时间。"
+  },
+  en: {
+    tagline: "Pick a city and a time. Instantly see whether that time exists, happens twice, what it is in other cities, and when the clocks next change. No guessing — only checking.",
+    zone: "City / time zone", when: "Date & time (local to that city)", try: "Try:",
+    gapEx: "A time that never happens (New York)", foldEx: "A time that happens twice (New York)", normalEx: "An ordinary time (Shanghai)",
+    check: "Check this time", convertTo: "Convert to these cities",
+    how: "How it works: your browser's built-in IANA time zone data (Intl API) round-trips the local time through UTC — only readings that round-trip are real instants. Skipped times are called out, repeated times show both candidates, and nothing is ever guessed for you.",
+    privacy: "Fully static page; all computation happens in your browser, nothing is collected.",
+    normal: "✅ This time exists", fold: "⚠️ This time happens twice", gap: "❌ This time never happens",
+    normalBody: (w, z, c) => `${w} in ${z} is a real instant (UTC${c.offset}), which is ${c.utc}.`,
+    foldBody: (w, z) => `${w} in ${z} happens twice (clocks fall back at the end of daylight saving). Say which one you mean when scheduling:`,
+    earlier: "First time (daylight)", later: "Second time (standard)",
+    gapBody: (w, z, g) => g
+      ? `${w} never occurs in ${z}: clocks jump from UTC${g.offsetBefore} to UTC${g.offsetAfter}, skipping ${g.skippedFrom} to ${g.skippedTo}. Shifted forward by the same amount it would be ${g.shifted.wall} (UTC${g.shifted.offset}).`
+      : `${w} never occurs in ${z} (a clock jump skips it).`,
+    conversions: "Conversions", city: "City", local: "Local time", offset: "Offset",
+    candidate: n => `Candidate ${n}`,
+    nextChange: "Next clock / DST change",
+    nextBody: (z, t, days) => `Next clock change in ${z}: ${t.localBefore.wall} (UTC${t.offsetBefore}) → ${t.localAfter.wall} (UTC${t.offsetAfter}), i.e. ${t.utc}${days !== null ? `, about ${days} days from now` : ""}. ${t.kind === "gap" ? "Clocks jump forward; a stretch of local time will not exist." : "Clocks fall back; a stretch of local time will happen twice."}`,
+    noChange: z => `No clock change in ${z} within the next two years.`,
+    invalid: "Pick a city and enter a valid date and time first."
+  }
+};
+let lang = (navigator.language || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
+
+function allZones() {
+  let zones = [];
+  try { zones = Intl.supportedValuesOf("timeZone"); } catch (e) { /* older browser */ }
+  if (!zones.length) zones = POPULAR.map(z => z[0]);
+  if (!zones.includes("UTC")) zones = ["UTC", ...zones];
+  return zones;
+}
+function labelFor(zone) {
+  const hit = POPULAR.find(z => z[0] === zone);
+  return hit ? hit[1] : zone.replace(/_/g, " ");
+}
+function buildControls() {
+  const sel = $("zone");
+  sel.innerHTML = "";
+  const pop = document.createElement("optgroup"); pop.label = "★";
+  for (const [z] of POPULAR) pop.append(new Option(labelFor(z) + " (" + z + ")", z));
+  sel.append(pop);
+  const all = document.createElement("optgroup"); all.label = "IANA";
+  for (const z of allZones()) if (!POPULAR.some(p => p[0] === z)) all.append(new Option(z, z));
+  sel.append(all);
+
+  const box = $("zones"); box.innerHTML = "";
+  for (const [z] of POPULAR) {
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.value = z;
+    cb.checked = ["Asia/Shanghai", "Europe/London", "America/New_York", "UTC"].includes(z);
+    cb.addEventListener("change", render);
+    lab.append(cb, document.createTextNode(labelFor(z)));
+    box.append(lab);
+  }
+}
+function applyLang() {
+  const s = STR[lang];
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = s[el.dataset.i18n]; });
+  document.querySelector('[data-example="gap"]').textContent = s.gapEx;
+  document.querySelector('[data-example="fold"]').textContent = s.foldEx;
+  document.querySelector('[data-example="normal"]').textContent = s.normalEx;
+}
+function esc(t) { return String(t).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+function render() {
+  const s = STR[lang];
+  const zone = $("zone").value, wall = FoldlineWeb.parseLocalInput($("when").value);
+  const out = $("result");
+  if (!zone || !wall) { out.innerHTML = `<div class="card muted">${esc(s.invalid)}</div>`; return; }
+  const r = FoldlineWeb.classify(wall, zone);
+  const wallText = FoldlineWeb.fmtWall(wall);
+  let html = `<section class="card verdict ${r.kind}"><h2>${esc(s[r.kind])}</h2>`;
+  if (r.kind === "normal") html += `<p>${esc(s.normalBody(wallText, zone, r.candidates[0]))}</p>`;
+  if (r.kind === "fold") {
+    html += `<p>${esc(s.foldBody(wallText, zone))}</p><table><tr><th></th><th>${esc(s.local)}</th><th>UTC</th></tr>`;
+    r.candidates.forEach((c, i) => {
+      html += `<tr><td>${esc(i === 0 ? s.earlier : s.later)}</td><td class="mono">${esc(c.wall)} (UTC${esc(c.offset)})</td><td class="mono">${esc(c.utc)}</td></tr>`;
+    });
+    html += `</table>`;
+  }
+  if (r.kind === "gap") html += `<p>${esc(s.gapBody(wallText, zone, r.gap))}</p>`;
+  html += `</section>`;
+
+  const instants = r.kind === "gap"
+    ? (r.gap ? [{ label: s.candidate(1), ms: r.gap.shifted.instantMs }] : [])
+    : r.candidates.map((c, i) => ({ label: r.candidates.length > 1 ? s.candidate(i + 1) : "", ms: c.instantMs }));
+  const targets = [...document.querySelectorAll("#zones input:checked")].map(cb => cb.value);
+  if (instants.length && targets.length) {
+    html += `<section class="card"><h2>${esc(s.conversions)}</h2><table><tr><th>${esc(s.city)}</th>`;
+    for (const inst of instants) html += `<th>${esc(inst.label || s.local)}</th>`;
+    html += `</tr>`;
+    for (const tz of targets) {
+      html += `<tr><td>${esc(labelFor(tz))}<br><span class="muted">${esc(tz)}</span></td>`;
+      for (const inst of instants) {
+        const d = FoldlineWeb.describe(inst.ms, tz);
+        html += `<td class="mono">${esc(d.wall)}<br><span class="muted">UTC${esc(d.offset)}</span></td>`;
+      }
+      html += `</tr>`;
+    }
+    html += `</table></section>`;
+  }
+
+  const anchor = instants.length ? instants[0].ms : Date.now();
+  const next = FoldlineWeb.nextTransition(anchor, zone);
+  html += `<section class="card"><h2>${esc(s.nextChange)}</h2><p>`;
+  if (next) {
+    const days = next.transitionMs > Date.now()
+      ? Math.max(0, Math.round((next.transitionMs - Date.now()) / 86400e3)) : null;
+    html += esc(s.nextBody(zone, next, days));
+  } else html += esc(s.noChange(zone));
+  html += `</p></section>`;
+  out.innerHTML = html;
+
+  const params = new URLSearchParams({ zone, when: $("when").value, lang });
+  history.replaceState(null, "", "?" + params.toString());
+}
+
+const EXAMPLES = {
+  gap: ["America/New_York", "2026-03-08T02:30"],
+  fold: ["America/New_York", "2026-11-01T01:30"],
+  normal: ["Asia/Shanghai", "2026-06-15T12:00"]
+};
+function init() {
+  buildControls();
+  const q = new URLSearchParams(location.search);
+  if (q.get("lang") === "en" || q.get("lang") === "zh") lang = q.get("lang");
+  $("zone").value = q.get("zone") && allZones().includes(q.get("zone"))
+    ? q.get("zone") : (Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai");
+  if (!$("zone").value) $("zone").value = "Asia/Shanghai";
+  if (q.get("when")) $("when").value = q.get("when");
+  else {
+    const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+    $("when").value = now.toISOString().slice(0, 16);
+  }
+  applyLang(); render();
+  $("check").addEventListener("click", render);
+  $("zone").addEventListener("change", render);
+  $("when").addEventListener("change", render);
+  $("langBtn").addEventListener("click", () => { lang = lang === "zh" ? "en" : "zh"; applyLang(); render(); });
+  document.querySelectorAll("[data-example]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const [z, w] = EXAMPLES[btn.dataset.example];
+      $("zone").value = z; $("when").value = w; render();
+      $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
+}
+init();
+</script>
+</body>
+</html>

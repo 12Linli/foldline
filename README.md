@@ -17,6 +17,18 @@ only converts when the answer is unambiguous — or when you explicitly
 pick a side. Wrong input fails loudly with a specific reason and a
 distinct exit code; nothing is ever silently repaired.
 
+## Try it in your browser / 网页版
+
+No install needed: **[12linli.github.io/foldline](https://12linli.github.io/foldline/)**
+is a free, bilingual (中文/English), mobile-friendly checker for
+everyone — pick a city and a time and see whether that time exists,
+happens twice, what it is in other cities, and when the clocks next
+change. It is a single static file ([`docs/index.html`](docs/index.html),
+browser `Intl` time zone data, no tracking, nothing leaves your
+device) using the same round-trip detection as the library below.
+Try the built-in examples: `2026-03-08 02:30` in New York never
+happens; `2026-11-01 01:30` in New York happens twice.
+
 ## Install
 
 Python 3.9+, standard library only. From a checkout (no install step),
