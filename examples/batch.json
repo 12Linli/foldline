@@ -1,0 +1,24 @@
+{
+    "items": [
+        {
+            "time_text": "2026-06-15 12:00",
+            "zone_name": "America/New_York"
+        },
+        {
+            "fold": "both",
+            "time_text": "2026-11-01 01:30",
+            "zone_name": "America/New_York"
+        },
+        {
+            "gap": "shift",
+            "time_text": "2026-03-08 02:30",
+            "zone_name": "America/New_York"
+        },
+        {
+            "time_text": "2026-06-15 12:00",
+            "to_zone": "UTC",
+            "zone_name": "Asia/Kathmandu"
+        }
+    ],
+    "to_zone": "Asia/Shanghai"
+}

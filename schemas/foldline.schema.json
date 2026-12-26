@@ -1,0 +1,327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/12Linli/foldline/schemas/foldline.schema.json",
+  "title": "Foldline verify / batch-verify schemas",
+  "version": "0.3.0",
+  "$defs": {
+    "describe": {
+      "type": "object",
+      "description": "One resolved instant, described exactly.",
+      "properties": {
+        "local": {
+          "type": "string",
+          "description": "YYYY-MM-DD HH:MM:SS[.ffffff]"
+        },
+        "zone": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "string",
+          "description": "+HH:MM, or +HH:MM:SS when the historical offset has seconds"
+        },
+        "offset_seconds": {
+          "type": "integer"
+        },
+        "abbrev": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utc": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "number"
+        },
+        "iso": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "local",
+        "zone",
+        "offset",
+        "offset_seconds",
+        "abbrev",
+        "utc",
+        "epoch",
+        "iso"
+      ],
+      "additionalProperties": false
+    },
+    "verify_input": {
+      "type": "object",
+      "properties": {
+        "time_text": {
+          "type": "string",
+          "description": "YYYY-MM-DD HH:MM[:SS[.ffffff]]"
+        },
+        "zone_name": {
+          "type": "string",
+          "description": "IANA zone, e.g. America/New_York"
+        },
+        "to_zone": {
+          "type": "string",
+          "description": "optional target IANA zone"
+        },
+        "fold": {
+          "enum": [
+            "error",
+            "earlier",
+            "later",
+            "both"
+          ],
+          "default": "error"
+        },
+        "gap": {
+          "enum": [
+            "error",
+            "shift"
+          ],
+          "default": "error"
+        }
+      },
+      "required": [
+        "time_text",
+        "zone_name"
+      ],
+      "additionalProperties": false
+    },
+    "verify_result": {
+      "description": "verify_time() result: exactly one of ok / refused / error. Refused is not a failure to parse -- it means the wall clock is ambiguous or nonexistent and no policy was given.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "ok"
+            },
+            "kind": {
+              "enum": [
+                "normal",
+                "fold",
+                "gap"
+              ]
+            },
+            "conversions": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "$ref": "#/$defs/describe"
+                  },
+                  "to": {
+                    "$ref": "#/$defs/describe"
+                  }
+                },
+                "required": [
+                  "from"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "status",
+            "kind",
+            "conversions"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "refused"
+            },
+            "kind": {
+              "enum": [
+                "fold",
+                "gap"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/describe"
+              }
+            }
+          },
+          "required": [
+            "status",
+            "kind",
+            "detail",
+            "candidates"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "error"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "batch_input": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "time_text": {
+                "type": "string",
+                "description": "YYYY-MM-DD HH:MM[:SS[.ffffff]]"
+              },
+              "zone_name": {
+                "type": "string",
+                "description": "IANA zone, e.g. America/New_York"
+              },
+              "to_zone": {
+                "type": "string",
+                "description": "optional target IANA zone"
+              },
+              "fold": {
+                "enum": [
+                  "error",
+                  "earlier",
+                  "later",
+                  "both"
+                ],
+                "default": "error"
+              },
+              "gap": {
+                "enum": [
+                  "error",
+                  "shift"
+                ],
+                "default": "error"
+              }
+            },
+            "required": [
+              "time_text",
+              "zone_name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "to_zone": {
+          "type": "string",
+          "description": "default target IANA zone"
+        },
+        "fold": {
+          "enum": [
+            "error",
+            "earlier",
+            "later",
+            "both"
+          ],
+          "default": "error"
+        },
+        "gap": {
+          "enum": [
+            "error",
+            "shift"
+          ],
+          "default": "error"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "batch_result": {
+      "type": "object",
+      "description": "verify_batch() result. status is ok (all items verified), partial (some), or failed (none).",
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed"
+          ]
+        },
+        "summary": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ok": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "refused": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "error": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "total",
+            "ok",
+            "refused",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        "results": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "input": {
+                "description": "the item as given"
+              },
+              "result": {
+                "$ref": "#/$defs/verify_result"
+              }
+            },
+            "required": [
+              "index",
+              "input",
+              "result"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "status",
+        "summary",
+        "results"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
