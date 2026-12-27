@@ -253,10 +253,14 @@ class PrecisionTests(unittest.TestCase):
 
     def test_historical_offset_seconds_preserved(self):
         from foldline import describe
-        # Amsterdam +00:19:32 pre-1937; Monrovia -00:44:30 pre-1972.
-        _, c = kind_of("1900-01-01 12:00", "Europe/Amsterdam")
-        self.assertEqual(describe(c[0])["offset"], "+00:19:32")
-        self.assertEqual(describe(c[0])["offset_seconds"], 1172)
+        # Shanghai LMT +08:05:43 pre-1901; Monrovia -00:44:30 pre-1972.
+        # (Amsterdam pre-1937 +00:19:32 is not usable here: the tzdata
+        # wheel that supplies zoneinfo on Windows rounds that era to
+        # +00:00, while system tzdb keeps the seconds -- the assertion
+        # must hold under both databases.)
+        _, c = kind_of("1900-01-01 12:00", "Asia/Shanghai")
+        self.assertEqual(describe(c[0])["offset"], "+08:05:43")
+        self.assertEqual(describe(c[0])["offset_seconds"], 29143)
         _, c = kind_of("1970-01-01 12:00", "Africa/Monrovia")
         self.assertEqual(describe(c[0])["offset"], "-00:44:30")
 
