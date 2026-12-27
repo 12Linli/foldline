@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/12Linli/foldline/schemas/foldline.schema.json",
   "title": "Foldline verify / batch-verify schemas",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "$defs": {
     "describe": {
       "type": "object",

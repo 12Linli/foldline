@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = ["__version__", "InputError", "RefusedTime", "parse_local",
            "parse_zone", "parse_duration", "classify", "describe",
            "resolve", "verify_time", "verify_batch", "MAX_BATCH_SIZE",
@@ -125,9 +125,27 @@ def parse_duration(text):
 
 # ------------------------------------------------------- gap/fold detection
 
+def _range_error(what):
+    """InputError for a wall clock whose instant cannot be represented.
+
+    datetime covers years 0001-9999, so a local time near either end
+    can convert to a UTC (or target-zone) reading outside that range
+    (e.g. 0001-01-01 00:00 in Asia/Shanghai is still year 0000 in UTC).
+    That is bad input for this library, not a crash: callers get the
+    same structured error as any other unusable input.
+    """
+    return InputError(
+        f"{what} converts outside the representable date range "
+        "(0001-01-01 to 9999-12-31); no exact instant can be reported")
+
+
 def _round_trips(aware):
     """True if aware -> UTC -> same zone reproduces the same wall time."""
-    back = aware.astimezone(UTC).astimezone(aware.tzinfo)
+    try:
+        back = aware.astimezone(UTC).astimezone(aware.tzinfo)
+    except OverflowError as exc:
+        raise _range_error(
+            f"{aware.replace(tzinfo=None)} in {aware.tzinfo}") from exc
     return (back.replace(tzinfo=None) == aware.replace(tzinfo=None)
             and back.utcoffset() == aware.utcoffset())
 
@@ -176,25 +194,49 @@ def _fmt_offset(delta):
 
 def _fmt_wall(aware):
     """Wall-clock reading, preserving microseconds when present."""
-    text = aware.strftime("%Y-%m-%d %H:%M:%S")
+    # Manual fields: strftime %Y does not zero-pad years < 1000 on
+    # every platform, which would break the YYYY-MM-DD contract.
+    text = (f"{aware.year:04d}-{aware.month:02d}-{aware.day:02d} "
+            f"{aware.hour:02d}:{aware.minute:02d}:{aware.second:02d}")
     if aware.microsecond:
         text += f".{aware.microsecond:06d}"
     return text
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _epoch_seconds(aware):
+    """Exact epoch seconds by arithmetic, never via timestamp().
+
+    timestamp() delegates to the platform C library and raises
+    OverflowError/OSError for years near 0001/9999 on some systems
+    (notably Windows); timedelta arithmetic is exact everywhere.
+    Returns int when whole, float only when microseconds exist.
+    """
+    delta = aware - _EPOCH
+    micros = ((delta.days * 86400 + delta.seconds) * 1_000_000
+              + delta.microseconds)
+    return micros // 1_000_000 if micros % 1_000_000 == 0 \
+        else micros / 1_000_000
+
+
 def describe(aware):
     if not isinstance(aware, datetime) or aware.tzinfo is None:
         raise InputError("describe() needs an aware datetime")
-    epoch = aware.timestamp()
+    try:
+        utc_reading = aware.astimezone(UTC)
+    except OverflowError as exc:
+        raise _range_error(
+            f"{aware.replace(tzinfo=None)} in {aware.tzinfo}") from exc
     return {
         "local": _fmt_wall(aware),
         "zone": str(aware.tzinfo),
         "offset": _fmt_offset(aware.utcoffset()),
         "offset_seconds": int(aware.utcoffset().total_seconds()),
         "abbrev": aware.tzname(),
-        "utc": _fmt_wall(aware.astimezone(UTC)) + " UTC",
-        # Exact: int when whole, float only when microseconds exist.
-        "epoch": int(epoch) if aware.microsecond == 0 else epoch,
+        "utc": _fmt_wall(utc_reading) + " UTC",
+        "epoch": _epoch_seconds(aware),
         "iso": aware.isoformat(),
     }
 
@@ -234,7 +276,11 @@ def resolve(naive, zone, fold="error", gap="error"):
     after = naive.replace(tzinfo=zone, fold=1).utcoffset()
     gap_len = after - before
     if gap == "shift" and gap_len > timedelta(0):
-        shifted = naive + gap_len
+        try:
+            shifted = naive + gap_len
+        except OverflowError as exc:
+            raise _range_error(f"{naive} in {zone} shifted past the gap") \
+                from exc
         kind2, cand2 = classify(shifted, zone)
         if kind2 == "normal":
             return cand2
@@ -260,10 +306,19 @@ def next_transition(zone, after):
         raise InputError("next_transition() needs an aware datetime")
     if zone is None or not hasattr(zone, "utcoffset"):
         raise InputError("next_transition() needs a tzinfo zone")
-    start = after.astimezone(UTC)
+    try:
+        start = after.astimezone(UTC)
+    except OverflowError as exc:
+        raise _range_error(f"{after} in {after.tzinfo}") from exc
     base_offset = start.astimezone(zone).utcoffset()
     step = timedelta(hours=6)
-    horizon = start + timedelta(days=731)
+    try:
+        horizon = start + timedelta(days=731)
+    except OverflowError as exc:
+        raise InputError(
+            "next_transition() cannot scan two years past "
+            f"{_fmt_wall(start)} UTC: that leaves the representable "
+            "date range (0001-01-01 to 9999-12-31)") from exc
     lo, hi = start, start + step
     while hi <= horizon:
         if hi.astimezone(zone).utcoffset() != base_offset:
@@ -280,7 +335,7 @@ def next_transition(zone, after):
             return {
                 "zone": str(zone),
                 "at_utc": _fmt_wall(hi) + " UTC",
-                "epoch": int(hi.timestamp()),
+                "epoch": _epoch_seconds(hi),
                 "offset_before": _fmt_offset(before_local.utcoffset()),
                 "offset_after": _fmt_offset(after_local.utcoffset()),
                 "local_before": describe(before_local),
@@ -313,12 +368,19 @@ def verify_time(time_text, zone_name, to_zone=None, fold="error",
         return {"status": "error", "detail": str(exc)}
     rows = []
     for aware in resolved:
-        row = {"from": describe(aware)}
-        if to_zone:
-            try:
-                row["to"] = describe(aware.astimezone(parse_zone(to_zone)))
-            except InputError as exc:
-                return {"status": "error", "detail": str(exc)}
+        try:
+            row = {"from": describe(aware)}
+            if to_zone:
+                target = parse_zone(to_zone)
+                try:
+                    converted = aware.astimezone(target)
+                except OverflowError as exc:
+                    raise _range_error(
+                        f"{time_text} in {zone_name} shown in "
+                        f"{to_zone}") from exc
+                row["to"] = describe(converted)
+        except InputError as exc:
+            return {"status": "error", "detail": str(exc)}
         rows.append(row)
     return {"status": "ok", "kind": kind, "conversions": rows}
 
@@ -601,8 +663,12 @@ def cmd_convert(args):
     resolved = resolve(naive, zone, fold=args.fold, gap=args.gap)
     rows = []
     for aware in resolved:
-        rows.append({"from": describe(aware),
-                     "to": describe(aware.astimezone(target))})
+        try:
+            converted = aware.astimezone(target)
+        except OverflowError as exc:
+            raise _range_error(
+                f"{args.time} in {args.zone} shown in {args.to}") from exc
+        rows.append({"from": describe(aware), "to": describe(converted)})
     lines = [f"{r['from']['local']} {r['from']['offset']} {r['from']['zone']}"
              f"  ->  {r['to']['local']} {r['to']['offset']} {r['to']['zone']}"
              f"  ({r['to']['utc']})" for r in rows]
@@ -620,11 +686,15 @@ def cmd_add(args):
     if len(start) != 1:
         raise InputError("--fold both cannot be combined with add")
     start = start[0]
-    if args.mode == "absolute":
-        result = (start.astimezone(UTC) + delta).astimezone(zone)
-    else:
-        result = resolve(naive + delta, zone,
-                         fold=args.fold, gap=args.gap)[0]
+    try:
+        if args.mode == "absolute":
+            result = (start.astimezone(UTC) + delta).astimezone(zone)
+        else:
+            result = resolve(naive + delta, zone,
+                             fold=args.fold, gap=args.gap)[0]
+    except OverflowError as exc:
+        raise _range_error(
+            f"{args.time} in {args.zone} plus {args.duration}") from exc
     other_mode = "wall" if args.mode == "absolute" else "absolute"
     try:
         if other_mode == "absolute":
@@ -633,7 +703,7 @@ def cmd_add(args):
             other = resolve(naive + delta, zone,
                             fold=args.fold, gap=args.gap)[0]
         differs = other != result
-    except RefusedTime:
+    except (RefusedTime, OverflowError):
         other, differs = None, True
     payload = {"start": describe(start), "duration": args.duration,
                "mode": args.mode, "result": describe(result),

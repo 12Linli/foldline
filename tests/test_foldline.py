@@ -332,7 +332,7 @@ class NextTransitionTests(unittest.TestCase):
         from foldline import __version__, next_transition
         with self.assertRaises(InputError):
             next_transition(parse_zone("UTC"), datetime(2026, 1, 1))
-        self.assertEqual(__version__, "0.3.0")
+        self.assertEqual(__version__, "0.3.1")
 
 
 class BatchApiTests(unittest.TestCase):
@@ -615,6 +615,170 @@ class BoundaryPerformanceTests(unittest.TestCase):
         self.assertEqual(r["summary"]["ok"], MAX_BATCH_SIZE)
         self.assertLess(elapsed, 2.0,
                         f"1000-item batch took {elapsed:.2f}s")
+
+
+class RangeBoundaryTests(unittest.TestCase):
+    """Instants outside years 0001-9999 are structured errors.
+
+    Regression: 0001-01-01 00:00 in Asia/Shanghai (still year 0000 in
+    UTC) and 9999-12-31 23:59 in America/New_York (already year
+    10000 in UTC) used to raise OverflowError out of verify_batch,
+    discarding every other item's result.
+    """
+
+    def test_batch_isolates_out_of_range_items(self):
+        from foldline import verify_batch
+        for wall, zone in [("0001-01-01 00:00", "Asia/Shanghai"),
+                           ("9999-12-31 23:59", "America/New_York")]:
+            with self.subTest(wall=wall, zone=zone):
+                batch = verify_batch([
+                    {"time_text": wall, "zone_name": zone},
+                    {"time_text": "2026-11-01 12:30", "zone_name": "UTC"},
+                ])
+                self.assertEqual(batch["status"], "partial")
+                self.assertEqual([x["index"] for x in batch["results"]],
+                                 [0, 1])
+                self.assertEqual(
+                    [x["result"]["status"] for x in batch["results"]],
+                    ["error", "ok"])
+                self.assertEqual(batch["summary"],
+                                 {"total": 2, "ok": 1, "refused": 0,
+                                  "error": 1})
+                self.assertIn("representable date range",
+                              batch["results"][0]["result"]["detail"])
+
+    def test_out_of_range_in_middle_and_all_items(self):
+        from foldline import verify_batch
+        ok_item = {"time_text": "2026-06-15 12:00", "zone_name": "UTC"}
+        bad_item = {"time_text": "0001-01-01 00:00",
+                    "zone_name": "Asia/Shanghai"}
+        batch = verify_batch([ok_item, bad_item, ok_item])
+        self.assertEqual([x["result"]["status"]
+                          for x in batch["results"]],
+                         ["ok", "error", "ok"])
+        batch = verify_batch([bad_item, dict(
+            bad_item, time_text="9999-12-31 23:59",
+            zone_name="America/New_York")])
+        self.assertEqual(batch["status"], "failed")
+        self.assertEqual(batch["summary"]["error"], 2)
+
+    def test_refused_and_error_mix(self):
+        from foldline import verify_batch
+        batch = verify_batch([
+            {"time_text": "2026-11-01 01:30",
+             "zone_name": "America/New_York"},        # fold: refused
+            {"time_text": "9999-12-31 23:59",
+             "zone_name": "America/New_York"},        # out of range
+            {"time_text": "2026-06-15 12:00", "zone_name": "UTC"},
+        ])
+        self.assertEqual(batch["status"], "partial")
+        self.assertEqual(batch["summary"],
+                         {"total": 3, "ok": 1, "refused": 1, "error": 1})
+        self.assertEqual(len(batch["results"][0]["result"]
+                             ["candidates"]), 2)
+
+    def test_single_verify_out_of_range_is_schema_shaped_error(self):
+        from foldline import verify_time
+        for wall, zone in [("0001-01-01 00:00", "Asia/Shanghai"),
+                           ("9999-12-31 23:59", "America/New_York")]:
+            with self.subTest(wall=wall, zone=zone):
+                result = verify_time(wall, zone)
+                self.assertEqual(sorted(result), ["detail", "status"])
+                self.assertEqual(result["status"], "error")
+
+    def test_target_zone_conversion_out_of_range(self):
+        # The source instant is representable; showing it in the
+        # target zone is not. Both directions must error, not raise.
+        from foldline import verify_time
+        for wall, zone, target in [
+                ("9999-12-31 23:59", "UTC", "Asia/Shanghai"),
+                ("0001-01-01 00:00", "UTC", "America/New_York")]:
+            with self.subTest(wall=wall, target=target):
+                result = verify_time(wall, zone, to_zone=target)
+                self.assertEqual(result["status"], "error")
+                self.assertIn(target, result["detail"])
+
+    def test_representable_extremes_still_ok(self):
+        from foldline import verify_time
+        cases = [("0001-01-01 00:00", "UTC", "0001-01-01 00:00:00"),
+                 ("9999-12-31 23:59", "UTC", "9999-12-31 23:59:00"),
+                 ("0001-01-01 12:00", "Asia/Shanghai",
+                  "0001-01-01 03:54:17 UTC"),
+                 ("9999-12-31 12:00", "America/New_York",
+                  "9999-12-31 17:00:00 UTC")]
+        for wall, zone, expected_utc in cases:
+            with self.subTest(wall=wall, zone=zone):
+                result = verify_time(wall, zone)
+                self.assertEqual(result["status"], "ok", result)
+                shown = result["conversions"][0]["from"]
+                # Zero-padded year even for year 1, on every platform.
+                self.assertTrue(shown["local"].startswith(wall[:4] + "-"))
+                self.assertIn(expected_utc,
+                              (shown["local"], shown["utc"]))
+
+    def test_classify_and_describe_raise_input_error_not_overflow(self):
+        from foldline import describe
+        with self.assertRaises(InputError):
+            kind_of("0001-01-01 00:00", "Asia/Shanghai")
+        aware = datetime(9999, 12, 31, 23, 59,
+                         tzinfo=parse_zone("America/New_York"))
+        with self.assertRaises(InputError):
+            describe(aware)
+
+    def test_next_transition_near_range_end(self):
+        from foldline import next_transition
+        zone = parse_zone("America/New_York")
+        start = resolve(parse_local("9999-06-01 00:00"), zone)[0]
+        with self.assertRaises(InputError):
+            next_transition(zone, start)
+
+    def test_cli_batch_exit_codes_with_out_of_range_item(self):
+        import json
+        def run(items):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "foldline.py"), "batch",
+                 "--json"],
+                input=json.dumps(items), capture_output=True,
+                text=True, timeout=30)
+        ok = {"time_text": "2026-06-15 12:00", "zone_name": "UTC"}
+        bad = {"time_text": "0001-01-01 00:00",
+               "zone_name": "Asia/Shanghai"}
+        refused = {"time_text": "2026-11-01 01:30",
+                   "zone_name": "America/New_York"}
+        r = run([ok])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["status"], "ok")
+        r = run([bad, ok])     # error present: exit 2, full JSON kept
+        self.assertEqual(r.returncode, 2, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["summary"]["ok"], 1)
+        r = run([refused, ok])  # refused only: exit 3
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["summary"]["refused"], 1)
+        r = run([refused, bad])  # error outranks refused
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_cli_convert_out_of_range_exit_2(self):
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "foldline.py"), "convert",
+             "9999-12-31 23:59", "UTC", "--to", "Asia/Shanghai"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("representable date range", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_offset_formatting_fixture(self):
+        # Deterministic formatting check, independent of how complete
+        # the host tzdb is: seconds appear iff the offset has them.
+        from foldline import _fmt_offset
+        self.assertEqual(_fmt_offset(timedelta(seconds=1172)),
+                         "+00:19:32")          # Amsterdam pre-1937
+        self.assertEqual(_fmt_offset(timedelta(seconds=-2670)),
+                         "-00:44:30")          # Monrovia pre-1972
+        self.assertEqual(_fmt_offset(timedelta(hours=5, minutes=45)),
+                         "+05:45")
+        self.assertEqual(_fmt_offset(timedelta(0)), "+00:00")
 
 
 if __name__ == "__main__":

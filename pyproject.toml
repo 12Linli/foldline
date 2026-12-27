@@ -4,10 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "foldline"
-version = "0.3.0"
+version = "0.3.1"
 description = "Timezone conversion that refuses to guess gap/fold local times"
 readme = "README.md"
 requires-python = ">=3.9"
+# zoneinfo reads the operating system's IANA tzdb where one exists
+# (Linux/macOS). Windows ships none, so the tzdata wheel supplies the
+# same database there; it is the only runtime dependency, and only
+# on Windows.
+dependencies = ["tzdata; sys_platform == 'win32'"]
 license = { text = "MIT" }
 authors = [{ name = "OYOLO" }]
 keywords = ["timezone", "dst", "zoneinfo", "datetime", "iana"]
